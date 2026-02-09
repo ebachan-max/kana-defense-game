@@ -1,0 +1,804 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kana Defense</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+    body { margin: 0; background:#0b1020; color:#e9ecff; display:flex; min-height:100vh; align-items:center; justify-content:center; }
+    .wrap { width:min(980px, 96vw); }
+    canvas { width:100%; height:auto; border-radius:16px; box-shadow:0 12px 40px rgba(0,0,0,.45); display:block; background:#0b1020; }
+    .hud { display:flex; gap:12px; justify-content:space-between; align-items:center; margin:12px 2px 10px; flex-wrap:wrap; }
+    .pill { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.12); padding:8px 12px; border-radius:999px; }
+    .choices { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin-top:10px; }
+    button{
+      appearance:none; border:none; border-radius:14px; padding:14px 10px; cursor:pointer;
+      background: rgba(255,255,255,.10); color:#fff; font-weight:900; font-size:18px;
+      border:1px solid rgba(255,255,255,.14); transition: transform .06s ease, background .15s ease, opacity .15s ease;
+    }
+    button:hover { background: rgba(255,255,255,.16); }
+    button:active { transform: scale(.98); }
+    button:disabled { cursor:not-allowed; opacity:.6; }
+    .muted { opacity:.85; font-size:14px; }
+    .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+    .toggle {
+      display:flex; border:1px solid rgba(255,255,255,.14);
+      border-radius:14px; overflow:hidden; background:rgba(255,255,255,.06);
+    }
+    .toggle button { border-radius:0; border:none; padding:10px 14px; font-size:14px; font-weight:900; background:transparent; }
+    .toggle button.active { background: rgba(120, 220, 255, 0.22); }
+    #restartBtn { font-size:14px; padding:10px 12px; border-radius:12px; font-weight:900; }
+    .row { display:flex; gap:10px; justify-content:space-between; flex-wrap:wrap; margin-top:10px; }
+    .kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background:rgba(255,255,255,.10); padding:2px 6px; border-radius:8px; border:1px solid rgba(255,255,255,.14); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hud">
+    <div class="pill">Score: <span id="score">0</span></div>
+    <div class="pill">Streak: <span id="streak">0</span></div>
+    <div class="pill">Level: <span id="level">1</span></div>
+
+    <div class="controls">
+      <div class="toggle" aria-label="Script toggle">
+        <button id="hiraBtn" class="active" title="Hiragana">Hiragana</button>
+        <button id="kataBtn" title="Katakana">Katakana</button>
+      </div>
+      <button id="restartBtn" title="Restart (R)">Restart</button>
+      <div class="pill muted">Keys: <span class="kbd">1</span> <span class="kbd">2</span> <span class="kbd">3</span> • <span class="kbd">R</span> restart</div>
+    </div>
+  </div>
+
+  <canvas id="game" width="960" height="500"></canvas>
+
+  <div class="choices">
+    <button id="b0">—</button>
+    <button id="b1">—</button>
+    <button id="b2">—</button>
+  </div>
+
+  <div class="row muted">
+    <div>Correct → cannon fires and destroys the kana. Wrong/late → village destroyed.</div>
+    <div>Tip: Use <span class="kbd">1</span>/<span class="kbd">2</span>/<span class="kbd">3</span> for speed.</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // [hiragana, katakana, romaji]
+  const KANA = [
+    ["あ","ア","a"],["い","イ","i"],["う","ウ","u"],["え","エ","e"],["お","オ","o"],
+    ["か","カ","ka"],["き","キ","ki"],["く","ク","ku"],["け","ケ","ke"],["こ","コ","ko"],
+    ["さ","サ","sa"],["し","シ","shi"],["す","ス","su"],["せ","セ","se"],["そ","ソ","so"],
+    ["た","タ","ta"],["ち","チ","chi"],["つ","ツ","tsu"],["て","テ","te"],["と","ト","to"],
+    ["な","ナ","na"],["に","ニ","ni"],["ぬ","ヌ","nu"],["ね","ネ","ne"],["の","ノ","no"],
+    ["は","ハ","ha"],["ひ","ヒ","hi"],["ふ","フ","fu"],["へ","ヘ","he"],["ほ","ホ","ho"],
+    ["ま","マ","ma"],["み","ミ","mi"],["む","ム","mu"],["め","メ","me"],["も","モ","mo"],
+    ["や","ヤ","ya"],["ゆ","ユ","yu"],["よ","ヨ","yo"],
+    ["ら","ラ","ra"],["り","リ","ri"],["る","ル","ru"],["れ","レ","re"],["ろ","ロ","ro"],
+    ["わ","ワ","wa"],["を","ヲ","o"],["ん","ン","n"],
+  ];
+
+  // Helpers
+  const randInt = (n) => Math.floor(Math.random() * n);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const shuffle = (a) => {
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = randInt(i + 1);
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  };
+
+  // DOM
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const scoreEl = document.getElementById("score");
+  const streakEl = document.getElementById("streak");
+  const levelEl = document.getElementById("level");
+  const restartBtn = document.getElementById("restartBtn");
+  const hiraBtn = document.getElementById("hiraBtn");
+  const kataBtn = document.getElementById("kataBtn");
+  const buttons = [document.getElementById("b0"), document.getElementById("b1"), document.getElementById("b2")];
+
+  // Images
+  const bgImg = new Image();
+  bgImg.src = "background.png";
+
+  const bomberImg = new Image();
+  bomberImg.src = "bomber.png";
+
+  // ---- TUNABLE COORDS ----
+  const CANNON_ORIGIN = { x: 0.73, y: 0.29 };  // muzzle
+  const CITY_TARGET   = { x: 0.72, y: 0.62 };  // drift aim point
+  const GROUND_Y      = 0.72;                  // impact line
+  const PLANE_Y       = 0.28;                  // flight height
+
+  // Requested changes:
+  const BASE_FALL_SPEED  = 52;   // ✅ set to 52
+  const BASE_PLANE_SPEED = 95;
+
+  const DRIFT_STRENGTH   = 0.35; // ✅ set to 0.35
+  // ------------------------
+
+  // Game state
+  let running = false;
+  let raf = 0;
+
+  const state = {
+    t: 0,
+    score: 0,
+    streak: 0,
+    level: 1,
+    script: "hira",
+
+    fallSpeed: BASE_FALL_SPEED,
+    planeSpeed: BASE_PLANE_SPEED,
+
+    planeX: 200,
+    planeDir: 1,
+    wobbleT: 0,
+
+    drop: null,      // { idx, x,y, vy, vx }
+    choices: [],
+    lockInput: false,
+    gameOver: false,
+
+    cannonAngle: -0.15,
+
+    // effects
+    laser: null,     // {x1,y1,x2,y2,life}
+    // improved explosion system
+    blasts: [],      // {x,y,life,dur,scale}
+    rings: [],       // {x,y,life,dur,baseR}
+    debris: [],      // {x,y,vx,vy,life}
+    smoke: [],       // {x,y,vx,vy,life,size}
+    flash: 0,        // 0..1
+    shake: 0,        // screen shake intensity
+    message: null,   // {text,life}
+  };
+
+  function setHUD() {
+    scoreEl.textContent = String(state.score);
+    streakEl.textContent = String(state.streak);
+    levelEl.textContent = String(state.level);
+  }
+
+  function setButtons() {
+    for (let i = 0; i < 3; i++) {
+      buttons[i].textContent = state.choices[i]?.text ?? "—";
+      buttons[i].disabled = !running || state.lockInput || state.gameOver;
+    }
+  }
+
+  function setToggleUI() {
+    const hira = state.script === "hira";
+    hiraBtn.classList.toggle("active", hira);
+    kataBtn.classList.toggle("active", !hira);
+  }
+
+  function addMessage(text, life=1.4) {
+    state.message = { text, life };
+  }
+
+  function fireLaser(x2, y2) {
+    const x1 = canvas.width * CANNON_ORIGIN.x;
+    const y1 = canvas.height * CANNON_ORIGIN.y;
+    state.laser = { x1, y1, x2, y2, life: 0.16 };
+  }
+
+  // --- More realistic explosion (layered fireball + shockwave + debris + smoke + flash + shake)
+  function addRealExplosion(x, y, big=false) {
+    const dur = big ? 1.25 : 0.95;
+    const scale = big ? 1.35 : 1.0;
+
+    state.blasts.push({ x, y, life: dur, dur, scale });
+    state.rings.push({ x, y, life: big ? 0.95 : 0.75, dur: big ? 0.95 : 0.75, baseR: big ? 24 : 14 });
+
+    // flash + shake
+    state.flash = Math.max(state.flash, big ? 1.0 : 0.7);
+    state.shake = Math.max(state.shake, big ? 10 : 6);
+
+    // debris sparks
+    const n = big ? 34 : 20;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (big ? 260 : 190) * (0.35 + Math.random());
+      state.debris.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - (big ? 95 : 65),
+        life: big ? 0.85 : 0.65
+      });
+    }
+
+    // smoke plume
+    const m = big ? 20 : 12;
+    for (let i = 0; i < m; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (big ? 110 : 80) * (0.4 + Math.random());
+      state.smoke.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - (big ? 70 : 50),
+        life: big ? 1.6 : 1.15,
+        size: (big ? 24 : 18) * (0.7 + Math.random()*0.7)
+      });
+    }
+  }
+
+  function makeChoices(correctRomaji) {
+    const pool = KANA.map(k => k[2]).filter(r => r !== correctRomaji);
+    const distractors = shuffle(pool).slice(0, 2);
+    return shuffle([
+      { text: correctRomaji, correct: true },
+      { text: distractors[0], correct: false },
+      { text: distractors[1], correct: false },
+    ]);
+  }
+
+  function kanaChar(idx) {
+    return state.script === "hira" ? KANA[idx][0] : KANA[idx][1];
+  }
+
+  function newDrop() {
+    const idx = randInt(KANA.length);
+    const x = state.planeX + state.planeDir * 26;
+    const y = canvas.height * (PLANE_Y + 0.12);
+
+    state.drop = {
+      idx,
+      x, y,
+      vy: state.fallSpeed,
+      vx: state.planeDir * 12
+    };
+
+    state.choices = makeChoices(KANA[idx][2]);
+    state.lockInput = false;
+    setButtons();
+  }
+
+  function levelFromScore(score) {
+    return Math.floor(score / 6) + 1;
+  }
+
+  function updateDifficulty() {
+    state.level = levelFromScore(state.score);
+    // gentler ramp for students
+    state.fallSpeed  = BASE_FALL_SPEED  + (state.level - 1) * 10;
+    state.planeSpeed = BASE_PLANE_SPEED + (state.level - 1) * 7;
+  }
+
+  function endGame(reason="Game Over") {
+    state.gameOver = true;
+    running = false;
+    state.lockInput = true;
+    state.streak = 0;
+    setHUD();
+    setButtons();
+
+    addRealExplosion(canvas.width * CITY_TARGET.x, canvas.height * (GROUND_Y + 0.02), true);
+    addMessage(`GAME OVER — ${reason} (Final Score: ${state.score})`, 10);
+  }
+
+  function correctAnswer() {
+    if (!state.drop) return;
+    state.lockInput = true;
+
+    // fire + explosion at kana (airburst)
+    fireLaser(state.drop.x, state.drop.y);
+    addRealExplosion(state.drop.x, state.drop.y, false);
+
+    state.score += 1;
+    state.streak += 1;
+    updateDifficulty();
+    setHUD();
+    addMessage("Direct hit!", 0.85);
+
+    setTimeout(() => {
+      if (state.gameOver) return;
+      state.drop = null;
+      newDrop();
+    }, 340);
+  }
+
+  function handleChoice(i) {
+    if (!running || state.lockInput || state.gameOver) return;
+    const c = state.choices[i];
+    if (!c) return;
+    if (c.correct) correctAnswer();
+    else endGame("Wrong answer!");
+  }
+
+  function restart() {
+    cancelAnimationFrame(raf);
+
+    state.t = 0;
+    state.score = 0;
+    state.streak = 0;
+    state.level = 1;
+
+    state.fallSpeed = BASE_FALL_SPEED;
+    state.planeSpeed = BASE_PLANE_SPEED;
+
+    state.planeX = 200;
+    state.planeDir = 1;
+    state.wobbleT = 0;
+
+    state.drop = null;
+    state.choices = [];
+    state.lockInput = false;
+    state.gameOver = false;
+
+    state.cannonAngle = -0.15;
+
+    state.laser = null;
+
+    state.blasts = [];
+    state.rings = [];
+    state.debris = [];
+    state.smoke = [];
+    state.flash = 0;
+    state.shake = 0;
+
+    state.message = null;
+
+    setHUD();
+    running = true;
+    newDrop();
+    loop(performance.now());
+  }
+
+  // Inputs
+  buttons.forEach((b, i) => b.addEventListener("click", () => handleChoice(i)));
+  restartBtn.addEventListener("click", restart);
+
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (k === "r") restart();
+    if (!running || state.lockInput || state.gameOver) return;
+    if (k === "1") handleChoice(0);
+    if (k === "2") handleChoice(1);
+    if (k === "3") handleChoice(2);
+  });
+
+  hiraBtn.addEventListener("click", () => { state.script = "hira"; setToggleUI(); });
+  kataBtn.addEventListener("click", () => { state.script = "kata"; setToggleUI(); });
+
+  // Drawing helpers
+  function roundRect(x, y, w, h, r) {
+    const rr = Math.min(r, w/2, h/2);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawBackground() {
+    if (bgImg.complete && bgImg.naturalWidth) {
+      ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "rgba(0,0,0,0.14)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = "#0b1020";
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+    }
+  }
+
+  function drawBomber(dt) {
+    const baseY = canvas.height * PLANE_Y;
+
+    state.wobbleT += dt;
+    const wobble = Math.sin(state.wobbleT * 3.0) * 3.5;
+    const bob = Math.sin(state.wobbleT * 1.7) * 2.2;
+
+    const x = state.planeX;
+    const y = baseY + bob;
+    const dir = state.planeDir;
+
+    const targetW = canvas.width * 0.24;
+    const aspect = (bomberImg.naturalHeight || 1) / (bomberImg.naturalWidth || 1);
+    const targetH = targetW * aspect;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(wobble * 0.0022);
+    ctx.scale(dir, 1);
+
+    // shadow
+    ctx.globalAlpha = 0.18;
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.ellipse(0, targetH * 0.78, targetW * 0.44, targetH * 0.18, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    if (bomberImg.complete && bomberImg.naturalWidth) {
+      ctx.drawImage(bomberImg, -targetW/2, -targetH/2, targetW, targetH);
+
+      // prop blur
+      const blur = 0.5 + 0.5 * Math.sin(state.wobbleT * 20);
+      ctx.globalAlpha = 0.22 + blur * 0.10;
+      ctx.strokeStyle = "rgba(255, 210, 120, 0.9)";
+      ctx.lineWidth = 3;
+
+      const px = targetW * 0.42;
+      const py = -targetH * 0.02;
+      ctx.beginPath();
+      ctx.arc(px, py, targetH * 0.18, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.globalAlpha = 0.16 + blur * 0.06;
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.arc(px, py, targetH * 0.11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
+    ctx.restore();
+  }
+
+  function drawCannonAim() {
+    const ox = canvas.width * CANNON_ORIGIN.x;
+    const oy = canvas.height * CANNON_ORIGIN.y;
+
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(state.cannonAngle);
+
+    ctx.globalAlpha = 0.22;
+    ctx.strokeStyle = "rgba(120,220,255,0.9)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(44, 0);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.10;
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(44, 0);
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawDrop() {
+    if (!state.drop) return;
+
+    const d = state.drop;
+    ctx.save();
+    ctx.translate(d.x, d.y);
+
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "rgba(120,220,255,0.18)";
+    ctx.beginPath();
+    ctx.ellipse(0, 8, 34, 44, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    const g = ctx.createLinearGradient(-25, -35, 25, 35);
+    g.addColorStop(0, "rgba(255,255,255,0.22)");
+    g.addColorStop(1, "rgba(255,255,255,0.10)");
+    ctx.fillStyle = g;
+    roundRect(-26, -36, 52, 72, 18);
+    ctx.fill();
+
+    ctx.fillStyle = "white";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "900 46px system-ui, sans-serif";
+    ctx.fillText(kanaChar(d.idx), 0, 8);
+
+    ctx.restore();
+  }
+
+  function drawLaser(dt) {
+    if (!state.laser) return;
+    const L = state.laser;
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(120,220,255,0.95)";
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(L.x1, L.y1);
+    ctx.lineTo(L.x2, L.y2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(120,220,255,0.22)";
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.moveTo(L.x1, L.y1);
+    ctx.lineTo(L.x2, L.y2);
+    ctx.stroke();
+    ctx.restore();
+
+    L.life -= dt;
+    if (L.life <= 0) state.laser = null;
+  }
+
+  function drawExplosions(dt) {
+    // flash overlay
+    if (state.flash > 0) {
+      ctx.save();
+      ctx.globalAlpha = state.flash * 0.25;
+      ctx.fillStyle = "rgba(255,255,255,1)";
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.restore();
+      state.flash = Math.max(0, state.flash - dt * 2.8);
+    }
+
+    // shock rings
+    for (const r of state.rings) {
+      const t = 1 - (r.life / r.dur);
+      const rr = r.baseR * (1 + t * 2.8);
+
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.65;
+      ctx.strokeStyle = "rgba(255, 235, 180, 0.95)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, rr, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.restore();
+
+      r.life -= dt;
+    }
+    state.rings = state.rings.filter(x => x.life > 0);
+
+    // fireballs
+    for (const b of state.blasts) {
+      const t = 1 - (b.life / b.dur);
+      const base = 34 * b.scale;
+      const r1 = base * (0.6 + t * 1.0);
+      const r2 = base * (1.05 + t * 1.35);
+      const r3 = base * (1.55 + t * 1.65);
+
+      // hot core
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.9;
+      let g1 = ctx.createRadialGradient(b.x, b.y, r1*0.1, b.x, b.y, r1);
+      g1.addColorStop(0, "rgba(255,255,240,0.95)");
+      g1.addColorStop(0.6, "rgba(255,210,120,0.85)");
+      g1.addColorStop(1, "rgba(255,120,60,0.15)");
+      ctx.fillStyle = g1;
+      ctx.beginPath(); ctx.arc(b.x, b.y, r1, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+
+      // mid fire
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.7;
+      let g2 = ctx.createRadialGradient(b.x, b.y, r2*0.2, b.x, b.y, r2);
+      g2.addColorStop(0, "rgba(255,190,90,0.75)");
+      g2.addColorStop(0.55, "rgba(255,110,70,0.35)");
+      g2.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g2;
+      ctx.beginPath(); ctx.arc(b.x, b.y, r2, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+
+      // outer heat haze
+      ctx.save();
+      ctx.globalAlpha = (1 - t) * 0.45;
+      let g3 = ctx.createRadialGradient(b.x, b.y, r3*0.35, b.x, b.y, r3);
+      g3.addColorStop(0, "rgba(255,140,90,0.25)");
+      g3.addColorStop(0.7, "rgba(80,120,255,0.06)");
+      g3.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g3;
+      ctx.beginPath(); ctx.arc(b.x, b.y, r3, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+
+      b.life -= dt;
+    }
+    state.blasts = state.blasts.filter(x => x.life > 0);
+
+    // debris sparks
+    for (const d of state.debris) {
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vy += 460 * dt;
+      d.life -= dt;
+
+      ctx.save();
+      ctx.globalAlpha = clamp(d.life, 0, 1);
+      ctx.strokeStyle = "rgba(255, 220, 150, 0.95)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(d.x, d.y);
+      ctx.lineTo(d.x - d.vx * dt * 0.12, d.y - d.vy * dt * 0.12);
+      ctx.stroke();
+      ctx.restore();
+    }
+    state.debris = state.debris.filter(x => x.life > 0);
+
+    // smoke
+    for (const m of state.smoke) {
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      m.vy += 120 * dt;
+      m.life -= dt;
+
+      const a = clamp(m.life, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = (1 - (1 - a) * 0.95) * 0.35;
+      ctx.fillStyle = "rgba(220,230,255,0.25)";
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, (1 - a) * (m.size * 1.3) + m.size, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+    state.smoke = state.smoke.filter(x => x.life > 0);
+
+    // shake decay
+    state.shake = Math.max(0, state.shake - dt * 18);
+  }
+
+  function drawMessage(dt) {
+    if (!state.message) return;
+    ctx.save();
+    ctx.globalAlpha = 0.82;
+    ctx.fillStyle = "rgba(0,0,0,0.32)";
+    roundRect(canvas.width/2 - 360, 12, 720, 38, 16);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = "rgba(255,255,255,0.96)";
+    ctx.font = "900 18px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(state.message.text, canvas.width/2, 18);
+    ctx.restore();
+
+    state.message.life -= dt;
+    if (state.message.life <= 0) state.message = null;
+  }
+
+  // Main loop
+  let last = 0;
+  function loop(now) {
+    raf = requestAnimationFrame(loop);
+    const dt = Math.min(0.033, (now - last) / 1000) || 0.016;
+    last = now;
+
+    // update
+    if (running) {
+      state.t += dt;
+
+      // plane movement
+      state.planeX += state.planeDir * state.planeSpeed * dt;
+      if (state.planeX > canvas.width - 220) state.planeDir = -1;
+      if (state.planeX < 220) state.planeDir = 1;
+
+      // drop drift toward city
+      if (state.drop) {
+        const d = state.drop;
+
+        const tx = canvas.width * CITY_TARGET.x;
+        const ty = canvas.height * CITY_TARGET.y;
+
+        const dx = tx - d.x;
+        const dy = ty - d.y;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const ux = dx / len;
+
+        const desiredVx = ux * (44 + state.level * 4);
+        d.vx = lerp(d.vx, desiredVx, DRIFT_STRENGTH * dt * 2.6);
+
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        d.x = clamp(d.x, 40, canvas.width - 40);
+
+        // cannon tracking angle
+        const ox = canvas.width * CANNON_ORIGIN.x;
+        const oy = canvas.height * CANNON_ORIGIN.y;
+        const ang = Math.atan2(d.y - oy, d.x - ox);
+        state.cannonAngle = lerp(state.cannonAngle, ang, 0.18);
+
+        // impact
+        const groundY = canvas.height * GROUND_Y;
+        if (d.y >= groundY) {
+          addRealExplosion(d.x, groundY, true);
+          endGame("The kana hit the village!");
+        }
+      }
+    } else {
+      state.cannonAngle = lerp(state.cannonAngle, -0.15, 0.03);
+    }
+
+    // render with screen shake
+    const shake = state.shake;
+    const sx = (Math.random() - 0.5) * shake;
+    const sy = (Math.random() - 0.5) * shake;
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, sx, sy);
+
+    ctx.clearRect(-50,-50,canvas.width+100,canvas.height+100);
+    drawBackground();
+    drawCannonAim();
+    drawBomber(dt);
+    drawDrop();
+    drawLaser(dt);
+    drawExplosions(dt);
+    drawMessage(dt);
+
+    ctx.restore();
+  }
+
+  function drawCannonAim() {
+    const ox = canvas.width * CANNON_ORIGIN.x;
+    const oy = canvas.height * CANNON_ORIGIN.y;
+
+    ctx.save();
+    ctx.translate(ox, oy);
+    ctx.rotate(state.cannonAngle);
+
+    ctx.globalAlpha = 0.22;
+    ctx.strokeStyle = "rgba(120,220,255,0.9)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(44, 0);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.10;
+    ctx.lineWidth = 12;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(44, 0);
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawDrop() {
+    if (!state.drop) return;
+    const d = state.drop;
+
+    ctx.save();
+    ctx.translate(d.x, d.y);
+
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = "rgba(120,220,255,0.18)";
+    ctx.beginPath();
+    ctx.ellipse(0, 8, 34, 44, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    const g = ctx.createLinearGradient(-25, -35, 25, 35);
+    g.addColorStop(0, "rgba(255,255,255,0.22)");
+    g.addColorStop(1, "rgba(255,255,255,0.10)");
+    ctx.fillStyle = g;
+    roundRect(-26, -36, 52, 72, 18);
+    ctx.fill();
+
+    ctx.fillStyle = "white";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "900 46px system-ui, sans-serif";
+    ctx.fillText(kanaChar(d.idx), 0, 8);
+
+    ctx.restore();
+  }
+
+  function boot() {
+    setHUD();
+    setToggleUI();
+    addMessage("Defend the village! Choose the correct romaji.", 2.0);
+    restart();
+  }
+
+  boot();
+})();
+</script>
+</body>
+</html>
